@@ -428,7 +428,8 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 620.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 620.0])
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../installer/icon.png")).expect("icon")),
         ..Default::default()
     };
     eframe::run_native("What Next?", options, Box::new(|cc| {
