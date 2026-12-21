@@ -1,7 +1,7 @@
 [Setup]
 AppId={{7C1E5B0A-3F4D-4E8B-9C2A-5D6F1A2B3C4D}
 AppName=What Next?
-AppVersion=0.5.0
+AppVersion=0.6.0
 AppPublisher=OrewaTokyo
 DefaultDirName={autopf}\What Next
 DisableProgramGroupPage=yes
@@ -17,7 +17,7 @@ WizardStyle=modern
 
 [Files]
 Source: "..\target\release\whatnext.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "music.wav"; Flags: dontcopy
+Source: "music.mp3"; Flags: dontcopy
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"
@@ -30,10 +30,8 @@ Name: "{autodesktop}\What Next"; Filename: "{app}\whatnext.exe"; Tasks: desktopi
 Filename: "{app}\whatnext.exe"; Description: "Start What Next?"; Flags: nowait postinstall skipifsilent
 
 [Code]
-function PlaySound(Name: String; Module: Integer; Flags: Cardinal): Boolean;
-  external 'PlaySoundW@winmm.dll stdcall';
-function StopSound(Name: Integer; Module: Integer; Flags: Cardinal): Boolean;
-  external 'PlaySoundW@winmm.dll stdcall';
+function mciSendString(Command: String; Ret, RetLen, Callback: Integer): Cardinal;
+  external 'mciSendStringW@winmm.dll stdcall';
 
 var
   MuteButton: TNewButton;
@@ -41,8 +39,7 @@ var
 
 procedure StartMusic;
 begin
-  { file name + loop + play in the background }
-  PlaySound(ExpandConstant('{tmp}\music.wav'), 0, $00020000 or $0008 or $0001);
+  mciSendString('play bgm repeat', 0, 0, 0);
   Playing := True;
   MuteButton.Caption := 'Mute';
 end;
@@ -50,7 +47,7 @@ end;
 procedure ToggleMusic(Sender: TObject);
 begin
   if Playing then begin
-    StopSound(0, 0, 0);
+    mciSendString('pause bgm', 0, 0, 0);
     Playing := False;
     MuteButton.Caption := 'Play music';
   end else
@@ -59,7 +56,8 @@ end;
 
 procedure InitializeWizard;
 begin
-  ExtractTemporaryFile('music.wav');
+  ExtractTemporaryFile('music.mp3');
+  mciSendString('open "' + ExpandConstant('{tmp}\music.mp3') + '" type mpegvideo alias bgm', 0, 0, 0);
   MuteButton := TNewButton.Create(WizardForm);
   MuteButton.Parent := WizardForm;
   MuteButton.Left := ScaleX(12);
@@ -74,6 +72,5 @@ end;
 
 procedure DeinitializeSetup;
 begin
-  if Playing then
-    StopSound(0, 0, 0);
+  mciSendString('close bgm', 0, 0, 0);
 end;

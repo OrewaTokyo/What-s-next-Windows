@@ -143,8 +143,8 @@ impl App {
                 ui.checkbox(&mut self.manga, "Manga");
                 ui.checkbox(&mut self.adult, "18+");
             });
-            let button = egui::Button::new(egui::RichText::new("Pick").strong().color(GOLD_INK))
-                .fill(GOLD)
+            let button = egui::Button::new(egui::RichText::new("Pick").strong().color(ACCENT_INK))
+                .fill(ACCENT)
                 .min_size(egui::vec2(ui.available_width(), 38.0));
             if ui.add_enabled(!self.items.is_empty(), button).clicked() {
                 self.pick();
@@ -346,45 +346,82 @@ fn row(ui: &mut egui::Ui, url: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+// A glass pane: faint white fill, thin edge and a highlight along the top
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none().fill(CARD).stroke(egui::Stroke::new(1.0, LINE)).rounding(14.0).inner_margin(14.0).show(ui, |ui| {
+    let pane = egui::Frame::none().fill(GLASS).stroke(egui::Stroke::new(1.0, EDGE)).rounding(12.0).inner_margin(16.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
-    ui.add_space(4.0);
+    let rect = pane.response.rect;
+    ui.painter().hline(rect.x_range().shrink(12.0), rect.top() + 1.0, egui::Stroke::new(1.0, EDGE));
+    ui.add_space(6.0);
 }
 
-// Colors from the Android app's default theme (css/base.css)
-const BG: Color32 = Color32::from_rgb(0x05, 0x0B, 0x1A);
-const CARD: Color32 = Color32::from_rgb(0x0E, 0x18, 0x30);
-const INK: Color32 = Color32::from_rgb(0xF5, 0xF1, 0xE6);
-const MUTED: Color32 = Color32::from_rgb(0x9F, 0xB0, 0xCC);
-const LINE: Color32 = Color32::from_rgb(0x1F, 0x2E, 0x50);
-const CHIP: Color32 = Color32::from_rgb(0x16, 0x23, 0x3F);
-const GOLD: Color32 = Color32::from_rgb(0xF5, 0xC5, 0x42);
-const GOLD_INK: Color32 = Color32::from_rgb(0x1B, 0x14, 0x00);
+const BG: Color32 = Color32::from_rgb(0x0A, 0x0E, 0x18);
+const WINDOW: Color32 = Color32::from_rgb(0x16, 0x1C, 0x2B);
+const INK: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF8);
+const MUTED: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xBF);
+const GLASS: Color32 = Color32::from_rgba_premultiplied(14, 15, 17, 14);
+const CHIP: Color32 = Color32::from_rgba_premultiplied(22, 23, 26, 22);
+const EDGE: Color32 = Color32::from_rgba_premultiplied(30, 32, 36, 30);
+const ACCENT: Color32 = Color32::from_rgb(0x9C, 0xCB, 0xFF);
+const ACCENT_INK: Color32 = Color32::from_rgb(0x08, 0x14, 0x26);
+
+// Soft colored light behind the glass panes
+fn backdrop(ctx: &egui::Context) {
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let r = ctx.screen_rect();
+    painter.rect_filled(r, 0.0, BG);
+    for (center, radius, color) in [
+        (r.left_top(), 0.75, Color32::from_rgba_unmultiplied(64, 110, 220, 110)),
+        (r.right_center(), 0.6, Color32::from_rgba_unmultiplied(130, 80, 200, 80)),
+        (r.center_bottom(), 0.55, Color32::from_rgba_unmultiplied(30, 150, 170, 70)),
+    ] {
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, color);
+        for i in 0..=48u32 {
+            let angle = i as f32 / 48.0 * std::f32::consts::TAU;
+            mesh.colored_vertex(center + egui::vec2(angle.cos(), angle.sin()) * r.width() * radius, Color32::TRANSPARENT);
+            if i > 0 {
+                mesh.add_triangle(0, i, i + 1);
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
 
 fn theme(ctx: &egui::Context) {
+    // Use the Windows system font
+    if let Ok(bytes) = fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(bytes));
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
+        ctx.set_fonts(fonts);
+    }
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
+    v.panel_fill = Color32::TRANSPARENT;
+    v.window_fill = WINDOW;
+    v.window_stroke.color = EDGE;
     v.extreme_bg_color = CHIP;
-    v.hyperlink_color = GOLD;
-    v.selection.bg_fill = GOLD;
-    v.selection.stroke.color = GOLD_INK;
-    v.widgets.noninteractive.bg_stroke.color = LINE;
+    v.hyperlink_color = ACCENT;
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0x9C, 0xCB, 0xFF, 55);
+    v.selection.stroke.color = ACCENT;
+    v.widgets.noninteractive.bg_stroke.color = EDGE;
     let w = &mut v.widgets;
     for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active] {
         state.fg_stroke.color = INK;
-        state.rounding = 10.0.into();
+        state.rounding = 8.0.into();
     }
     w.inactive.bg_fill = CHIP;
     w.inactive.weak_bg_fill = CHIP;
+    w.hovered.weak_bg_fill = EDGE;
     ctx.set_visuals(v);
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        backdrop(ctx);
         // Windows shortcuts: Ctrl+1 to Ctrl+6 switch tabs, F5 refreshes
         use egui::Key::{F5, Num1, Num2, Num3, Num4, Num5, Num6};
         for (key, tab) in [(Num1, Tab::Pick), (Num2, Tab::Anime), (Num3, Tab::Manga), (Num4, Tab::Discover), (Num5, Tab::Schedule), (Num6, Tab::Profile)] {
@@ -396,7 +433,7 @@ impl eframe::App for App {
             self.load(ctx, self.token.clone());
         }
         // The phone's bottom tabs become a sidebar on Windows
-        egui::SidePanel::left("nav").exact_width(120.0).resizable(false).show(ctx, |ui| {
+        egui::SidePanel::left("nav").exact_width(130.0).resizable(false).frame(egui::Frame::none().fill(GLASS).inner_margin(10.0)).show(ctx, |ui| {
             ui.add_space(8.0);
             ui.heading("What Next?");
             ui.add_space(8.0);
@@ -406,8 +443,8 @@ impl eframe::App for App {
                 }
             }
         });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| ui.label(&self.message));
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().inner_margin(8.0)).show(ctx, |ui| ui.label(&self.message));
+        egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(16.0)).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.tab as u8).show(ui, |ui| {
                 let done = match self.tab {
                     Tab::Pick => self.pick_tab(ui),
@@ -433,7 +470,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("What Next?", options, Box::new(|cc| {
-        cc.egui_ctx.set_zoom_factor(1.2);
+        cc.egui_ctx.set_zoom_factor(1.1);
         theme(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut app = App { time: 45, anime: true, manga: true, ..Default::default() };
