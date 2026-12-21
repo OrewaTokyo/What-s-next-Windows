@@ -20,7 +20,7 @@ pub struct Entry {
     adult: bool,
 }
 
-const FIELDS: &str = "lists{entries{status progress score(format:POINT_100) notes media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl coverImage{medium} nextAiringEpisode{episode timeUntilAiring}}}}";
+const FIELDS: &str = "lists{entries{status progress score(format:POINT_100) notes media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl coverImage{large} nextAiringEpisode{episode timeUntilAiring}}}}";
 
 pub const LOGIN_URL: &str = "https://anilist.co/api/v2/oauth/authorize?client_id=60964&response_type=token";
 
@@ -70,7 +70,7 @@ pub fn load(user: &str, token: &str) -> Result<(String, Vec<Entry>), String> {
                     url: m["siteUrl"].as_str().unwrap_or("").into(),
                     status: e["status"].as_str().unwrap_or("").into(),
                     total,
-                    cover: m["coverImage"]["medium"].as_str().unwrap_or("").into(),
+                    cover: m["coverImage"]["large"].as_str().unwrap_or("").into(),
                     my_score: e["score"].as_f64().unwrap_or(0.0).round() as i64,
                     notes: e["notes"].as_str().unwrap_or("").into(),
                     released: m["status"] != "NOT_YET_RELEASED",
@@ -199,13 +199,13 @@ pub fn browse(search: &str, anime: bool, seasonal: bool) -> Result<Vec<Media>, S
         vars["search"] = json!(search);
         vars["sort"] = json!(["SEARCH_MATCH"]);
     }
-    let res = gql("query($type:MediaType,$sort:[MediaSort],$season:MediaSeason,$year:Int,$search:String){Page(perPage:30){media(type:$type,sort:$sort,season:$season,seasonYear:$year,search:$search,isAdult:false){id siteUrl averageScore format title{romaji english} coverImage{medium}}}}", vars, "")?;
+    let res = gql("query($type:MediaType,$sort:[MediaSort],$season:MediaSeason,$year:Int,$search:String){Page(perPage:30){media(type:$type,sort:$sort,season:$season,seasonYear:$year,search:$search,isAdult:false){id siteUrl averageScore format title{romaji english} coverImage{large}}}}", vars, "")?;
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     Ok(res["data"]["Page"]["media"].as_array().into_iter().flatten().map(|m| Media {
         id: m["id"].as_i64().unwrap_or(0),
         title: text(if m["title"]["english"].is_string() { &m["title"]["english"] } else { &m["title"]["romaji"] }),
         url: text(&m["siteUrl"]),
-        cover: text(&m["coverImage"]["medium"]),
+        cover: text(&m["coverImage"]["large"]),
         info: format!("{} · {}%", text(&m["format"]), m["averageScore"].as_i64().map_or("?".into(), |n| n.to_string())),
     }).collect())
 }

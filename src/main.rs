@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod anilist;
+mod look;
 mod planned;
 
 use eframe::egui::{self, Color32};
@@ -20,6 +21,7 @@ struct App {
     tab: Tab,
     filter: String,
     search: String,
+    sched: u8,
     editor: Option<(anilist::Entry, anilist::Entry)>,
     query: String,
     manga_search: bool,
@@ -136,7 +138,8 @@ impl App {
     fn pick_tab(&mut self, ui: &mut egui::Ui) -> Option<anilist::Entry> {
         let can_save = !self.token.is_empty() && self.busy.is_none();
         let (mut another, mut done) = (false, None);
-        card(ui, |ui| {
+        ui.columns(2, |cols| {
+        card(&mut cols[0], |ui| {
             ui.label("How much time do you have?");
             ui.add(egui::Slider::new(&mut self.time, 10..=240).suffix(" min"));
             ui.horizontal(|ui| {
@@ -144,18 +147,15 @@ impl App {
                 ui.checkbox(&mut self.manga, "Manga");
                 ui.checkbox(&mut self.adult, "18+");
             });
-            let button = egui::Button::new(egui::RichText::new("Pick").strong().color(ACCENT_INK))
-                .fill(ACCENT)
-                .min_size(egui::vec2(ui.available_width(), 38.0));
-            if ui.add_enabled(!self.items.is_empty(), button).clicked() {
+            if look::grad_button(ui, "PICK FOR ME", !self.items.is_empty()) {
                 self.pick();
             }
         });
         if self.items.is_empty() {
-            ui.label("Load your list in Profile first.");
+            cols[0].label("Load your list in Profile first.");
         }
         if let Some(p) = &self.current {
-            row(ui, &p.entry.cover, |ui| {
+            row(&mut cols[1], &p.entry.cover, |ui| {
                 ui.heading(&p.entry.title);
                 ui.label(&p.action);
                 ui.hyperlink_to("Open on AniList", &p.entry.url);
@@ -167,6 +167,7 @@ impl App {
                 });
             });
         }
+        });
         if another {
             if let Some(p) = &self.current {
                 self.skipped.push(p.entry.id);
@@ -181,7 +182,9 @@ impl App {
         let doing = if anime { "Watching" } else { "Reading" };
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [("CURRENT", doing), ("PLANNING", "Planning"), ("REPEATING", "Repeating"), ("COMPLETED", "Completed"), ("PAUSED", "Paused"), ("DROPPED", "Dropped")] {
-                ui.selectable_value(&mut self.filter, value.to_string(), label);
+                let count = self.items.iter().filter(|e| e.anime == anime && e.status == value).count();
+                let text = egui::RichText::new(format!("{label} {count}")).color(look::status_color(value));
+                ui.selectable_value(&mut self.filter, value.to_string(), text);
             }
         });
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search your list").desired_width(f32::INFINITY));
@@ -192,7 +195,7 @@ impl App {
                 ui.hyperlink_to(egui::RichText::new(&e.title).strong(), &e.url);
                 ui.horizontal(|ui| {
                     let total = e.total.map_or("?".to_string(), |t| t.to_string());
-                    ui.colored_label(MUTED, format!("{} / {total}", e.progress));
+                    ui.colored_label(look::t().muted, format!("{} / {total}", e.progress));
                     if ui.add_enabled(can_save && e.can_add(), egui::Button::new("+1")).clicked() {
                         done = Some(e.clone());
                     }
@@ -230,7 +233,7 @@ impl App {
             let listed = self.added.contains(&m.id) || self.items.iter().any(|e| e.id == m.id);
             row(ui, &m.cover, |ui| {
                 ui.hyperlink_to(egui::RichText::new(&m.title).strong(), &m.url);
-                ui.colored_label(MUTED, &m.info);
+                ui.colored_label(look::t().muted, &m.info);
                 if listed {
                     ui.label("On your list");
                 } else if ui.add_enabled(idle && !self.token.is_empty(), egui::Button::new("Add to Planning")).clicked() {
@@ -275,20 +278,6 @@ impl App {
         }
     }
 
-    fn schedule_tab(&self, ui: &mut egui::Ui) {
-        let mut soon: Vec<_> = self.items.iter().filter(|e| e.active()).filter_map(|e| e.airs.map(|a| (a, e))).collect();
-        soon.sort_by_key(|((_, seconds), _)| *seconds);
-        if soon.is_empty() {
-            ui.label("Nothing on your list is due to air.");
-        }
-        for ((episode, s), e) in soon {
-            row(ui, &e.cover, |ui| {
-                ui.hyperlink_to(egui::RichText::new(&e.title).strong(), &e.url);
-                ui.colored_label(MUTED, format!("Episode {episode} · in {}d {}h {}m", s / 86400, s % 86400 / 3600, s % 3600 / 60));
-            });
-        }
-    }
-
     fn profile_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let idle = self.busy.is_none();
         card(ui, |ui| {
@@ -322,15 +311,8 @@ impl App {
                 });
             }
         });
-        for (anime, name, unit) in [(true, "Anime", "episodes"), (false, "Manga", "chapters")] {
-            let mine = || self.items.iter().filter(move |e| e.anime == anime);
-            let completed = mine().filter(|e| e.status == "COMPLETED").count();
-            let progress: i64 = mine().map(|e| e.progress).sum();
-            card(ui, |ui| {
-                ui.strong(name);
-                ui.label(format!("{} titles · {completed} completed · {progress} {unit}", mine().count()));
-            });
-        }
+        look::dashboard(ui, &self.items);
+        look::theme_picker(ui);
     }
 }
 
@@ -338,7 +320,7 @@ impl App {
 fn row(ui: &mut egui::Ui, url: &str, add: impl FnOnce(&mut egui::Ui)) {
     card(ui, |ui| {
         ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 80.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(76.0, 110.0), egui::Sense::hover());
             if ui.is_rect_visible(rect) && !url.is_empty() {
                 egui::Image::new(url.to_string()).rounding(8.0).paint_at(ui, rect);
             }
@@ -349,74 +331,13 @@ fn row(ui: &mut egui::Ui, url: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 // A glass pane: faint white fill, thin edge and a highlight along the top
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let pane = egui::Frame::none().fill(GLASS).stroke(egui::Stroke::new(1.0, EDGE)).rounding(12.0).inner_margin(16.0).show(ui, |ui| {
+    let pane = egui::Frame::none().fill(look::t().card).stroke(egui::Stroke::new(1.0, look::t().line)).rounding(12.0).inner_margin(16.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
     let rect = pane.response.rect;
-    ui.painter().hline(rect.x_range().shrink(12.0), rect.top() + 1.0, egui::Stroke::new(1.0, EDGE));
+    ui.painter().hline(rect.x_range().shrink(12.0), rect.top() + 1.0, egui::Stroke::new(1.0, look::t().line));
     ui.add_space(6.0);
-}
-
-const BG: Color32 = Color32::from_rgb(0x0A, 0x0E, 0x18);
-const WINDOW: Color32 = Color32::from_rgb(0x16, 0x1C, 0x2B);
-const INK: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF8);
-const MUTED: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xBF);
-const GLASS: Color32 = Color32::from_rgba_premultiplied(14, 15, 17, 14);
-const CHIP: Color32 = Color32::from_rgba_premultiplied(22, 23, 26, 22);
-const EDGE: Color32 = Color32::from_rgba_premultiplied(30, 32, 36, 30);
-const ACCENT: Color32 = Color32::from_rgb(0x9C, 0xCB, 0xFF);
-const ACCENT_INK: Color32 = Color32::from_rgb(0x08, 0x14, 0x26);
-
-// Soft colored light behind the glass panes
-fn backdrop(ctx: &egui::Context) {
-    let painter = ctx.layer_painter(egui::LayerId::background());
-    let r = ctx.screen_rect();
-    painter.rect_filled(r, 0.0, BG);
-    for (center, radius, color) in [
-        (r.left_top(), 0.75, Color32::from_rgba_unmultiplied(64, 110, 220, 110)),
-        (r.right_center(), 0.6, Color32::from_rgba_unmultiplied(130, 80, 200, 80)),
-        (r.center_bottom(), 0.55, Color32::from_rgba_unmultiplied(30, 150, 170, 70)),
-    ] {
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(center, color);
-        for i in 0..=48u32 {
-            let angle = i as f32 / 48.0 * std::f32::consts::TAU;
-            mesh.colored_vertex(center + egui::vec2(angle.cos(), angle.sin()) * r.width() * radius, Color32::TRANSPARENT);
-            if i > 0 {
-                mesh.add_triangle(0, i, i + 1);
-            }
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    }
-}
-
-fn theme(ctx: &egui::Context) {
-    // Use the Windows system font
-    if let Ok(bytes) = fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(bytes));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
-        ctx.set_fonts(fonts);
-    }
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::TRANSPARENT;
-    v.window_fill = WINDOW;
-    v.window_stroke.color = EDGE;
-    v.extreme_bg_color = CHIP;
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0x9C, 0xCB, 0xFF, 55);
-    v.selection.stroke.color = ACCENT;
-    v.widgets.noninteractive.bg_stroke.color = EDGE;
-    let w = &mut v.widgets;
-    for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active] {
-        state.fg_stroke.color = INK;
-        state.rounding = 8.0.into();
-    }
-    w.inactive.bg_fill = CHIP;
-    w.inactive.weak_bg_fill = CHIP;
-    w.hovered.weak_bg_fill = EDGE;
-    ctx.set_visuals(v);
 }
 
 const NAV: &[(&str, &[(Tab, &str)])] = &[
@@ -429,7 +350,7 @@ const NAV: &[(&str, &[(Tab, &str)])] = &[
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
-        backdrop(ctx);
+        look::backdrop(ctx);
         // Windows shortcuts: Ctrl+1 to Ctrl+6 switch tabs, F5 refreshes
         use egui::Key::{F5, Num1, Num2, Num3, Num4, Num5, Num6};
         for (key, tab) in [(Num1, Tab::Pick), (Num2, Tab::Anime), (Num3, Tab::Manga), (Num4, Tab::Discover), (Num5, Tab::Schedule), (Num6, Tab::Profile)] {
@@ -441,14 +362,21 @@ impl eframe::App for App {
             self.load(ctx, self.token.clone());
         }
         // The phone's bottom tabs become a sidebar on Windows
-        egui::SidePanel::left("nav").exact_width(150.0).resizable(false).frame(egui::Frame::none().fill(GLASS).inner_margin(10.0)).show(ctx, |ui| {
+        egui::SidePanel::left("nav").exact_width(215.0).resizable(false).frame(egui::Frame::none().fill(look::t().card).inner_margin(12.0)).show(ctx, |ui| {
+            egui::TopBottomPanel::bottom("me").frame(egui::Frame::none()).show_inside(ui, |ui| {
+                ui.strong(if self.user.is_empty() { "Not signed in" } else { self.user.as_str() });
+                ui.colored_label(look::t().muted, format!("{} titles loaded", self.items.len()));
+                if ui.button(format!("Theme: {}", look::t().name)).clicked() {
+                    look::set(ui.ctx(), look::current() + 1);
+                }
+            });
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("What Next?");
+                ui.label(egui::RichText::new("What Next?").size(22.0).strong().color(look::t().accent));
                 for (group, tabs) in NAV {
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(*group).small().color(MUTED));
+                    ui.label(egui::RichText::new(*group).small().color(look::t().muted));
                     for &(tab, name) in *tabs {
-                        if ui.add_sized([ui.available_width(), 28.0], egui::SelectableLabel::new(self.tab == tab, name)).clicked() {
+                        if look::nav_item(ui, name, self.tab == tab) {
                             self.tab = tab;
                         }
                     }
@@ -459,7 +387,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(16.0)).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.tab as u8).show(ui, |ui| {
                 // one centred column, so pages don't stretch across wide screens
-                let width = ui.available_width().min(720.0);
+                let width = ui.available_width().min(1040.0);
                 ui.horizontal_top(|ui| {
                     ui.add_space((ui.available_width() - width) / 2.0);
                     ui.vertical(|ui| {
@@ -472,7 +400,8 @@ impl eframe::App for App {
                             Tab::Anime => self.list_tab(ui, true),
                             Tab::Manga => self.list_tab(ui, false),
                             Tab::Discover => { self.discover_tab(ui, ctx); None }
-                            Tab::Schedule => { self.schedule_tab(ui); None }
+                            Tab::Schedule => { look::schedule(ui, &self.items, &mut self.sched); None }
+                            Tab::Settings => { look::theme_picker(ui); None }
                             Tab::Profile => { self.profile_tab(ui, ctx); None }
                             _ => None,
                         };
@@ -490,13 +419,14 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 620.0])
+        viewport: egui::ViewportBuilder::default().with_maximized(true)
+            .with_inner_size([860.0, 620.0])
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../installer/icon.png")).expect("icon")),
         ..Default::default()
     };
     eframe::run_native("What Next?", options, Box::new(|cc| {
         cc.egui_ctx.set_zoom_factor(1.1);
-        theme(&cc.egui_ctx);
+        look::init(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut app = App { time: 45, anime: true, manga: true, ..Default::default() };
         app.filter = "CURRENT".into();
