@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod anilist;
+mod planned;
 
 use eframe::egui::{self, Color32};
 use std::{fs, path::PathBuf, sync::mpsc, thread};
@@ -12,7 +13,7 @@ enum Msg {
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
-enum Tab { #[default] Pick, Anime, Manga, Discover, Schedule, Profile }
+enum Tab { #[default] Pick, Anime, Manga, Discover, Schedule, Calendar, Alerts, Profile, Stats, Taste, Sync, Settings }
 
 #[derive(Default)]
 struct App {
@@ -418,6 +419,13 @@ fn theme(ctx: &egui::Context) {
     ctx.set_visuals(v);
 }
 
+const NAV: &[(&str, &[(Tab, &str)])] = &[
+    ("WATCH", &[(Tab::Pick, "Pick"), (Tab::Anime, "Anime"), (Tab::Manga, "Manga"), (Tab::Discover, "Discover")]),
+    ("PLAN", &[(Tab::Schedule, "Schedule"), (Tab::Calendar, "Calendar"), (Tab::Alerts, "Notifications")]),
+    ("YOU", &[(Tab::Profile, "Profile"), (Tab::Stats, "Stats"), (Tab::Taste, "Taste report")]),
+    ("APP", &[(Tab::Sync, "Triple Sync"), (Tab::Settings, "Settings")]),
+];
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
@@ -433,30 +441,47 @@ impl eframe::App for App {
             self.load(ctx, self.token.clone());
         }
         // The phone's bottom tabs become a sidebar on Windows
-        egui::SidePanel::left("nav").exact_width(130.0).resizable(false).frame(egui::Frame::none().fill(GLASS).inner_margin(10.0)).show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.heading("What Next?");
-            ui.add_space(8.0);
-            for (tab, name) in [(Tab::Pick, "Pick"), (Tab::Anime, "Anime"), (Tab::Manga, "Manga"), (Tab::Discover, "Discover"), (Tab::Schedule, "Schedule"), (Tab::Profile, "Profile")] {
-                if ui.add_sized([ui.available_width(), 34.0], egui::SelectableLabel::new(self.tab == tab, name)).clicked() {
-                    self.tab = tab;
+        egui::SidePanel::left("nav").exact_width(150.0).resizable(false).frame(egui::Frame::none().fill(GLASS).inner_margin(10.0)).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("What Next?");
+                for (group, tabs) in NAV {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(*group).small().color(MUTED));
+                    for &(tab, name) in *tabs {
+                        if ui.add_sized([ui.available_width(), 28.0], egui::SelectableLabel::new(self.tab == tab, name)).clicked() {
+                            self.tab = tab;
+                        }
+                    }
                 }
-            }
+            });
         });
         egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().inner_margin(8.0)).show(ctx, |ui| ui.label(&self.message));
         egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(16.0)).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.tab as u8).show(ui, |ui| {
-                let done = match self.tab {
-                    Tab::Pick => self.pick_tab(ui),
-                    Tab::Anime => self.list_tab(ui, true),
-                    Tab::Manga => self.list_tab(ui, false),
-                    Tab::Discover => { self.discover_tab(ui, ctx); None }
-                    Tab::Schedule => { self.schedule_tab(ui); None }
-                    Tab::Profile => { self.profile_tab(ui, ctx); None }
-                };
-                if let Some(entry) = done {
-                    self.save(ctx, entry);
-                }
+                // one centred column, so pages don't stretch across wide screens
+                let width = ui.available_width().min(720.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space((ui.available_width() - width) / 2.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        if let Some(&(_, name)) = NAV.iter().flat_map(|(_, tabs)| tabs.iter()).find(|(t, _)| *t == self.tab) {
+                            ui.heading(name);
+                        }
+                        let done = match self.tab {
+                            Tab::Pick => self.pick_tab(ui),
+                            Tab::Anime => self.list_tab(ui, true),
+                            Tab::Manga => self.list_tab(ui, false),
+                            Tab::Discover => { self.discover_tab(ui, ctx); None }
+                            Tab::Schedule => { self.schedule_tab(ui); None }
+                            Tab::Profile => { self.profile_tab(ui, ctx); None }
+                            _ => None,
+                        };
+                        if let Some(entry) = done {
+                            self.save(ctx, entry);
+                        }
+                        planned::show(ui, self.tab);
+                    });
+                });
             });
         });
         self.edit_window(ctx);

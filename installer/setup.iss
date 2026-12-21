@@ -1,7 +1,7 @@
 [Setup]
 AppId={{7C1E5B0A-3F4D-4E8B-9C2A-5D6F1A2B3C4D}
 AppName=What Next?
-AppVersion=0.6.0
+AppVersion=0.7.0
 AppPublisher=OrewaTokyo
 DefaultDirName={autopf}\What Next
 DisableProgramGroupPage=yes
