@@ -5,6 +5,9 @@ pub struct Entry {
     pub id: i64,
     pub anime: bool,
     pub title: String,
+    pub cover: String,
+    pub my_score: i64,
+    pub notes: String,
     pub url: String,
     pub status: String,
     released: bool,
@@ -17,7 +20,7 @@ pub struct Entry {
     adult: bool,
 }
 
-const FIELDS: &str = "lists{entries{status progress media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl nextAiringEpisode{episode timeUntilAiring}}}}";
+const FIELDS: &str = "lists{entries{status progress score(format:POINT_100) notes media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl coverImage{medium} nextAiringEpisode{episode timeUntilAiring}}}}";
 
 pub const LOGIN_URL: &str = "https://anilist.co/api/v2/oauth/authorize?client_id=60964&response_type=token";
 
@@ -67,6 +70,9 @@ pub fn load(user: &str, token: &str) -> Result<(String, Vec<Entry>), String> {
                     url: m["siteUrl"].as_str().unwrap_or("").into(),
                     status: e["status"].as_str().unwrap_or("").into(),
                     total,
+                    cover: m["coverImage"]["medium"].as_str().unwrap_or("").into(),
+                    my_score: e["score"].as_f64().unwrap_or(0.0).round() as i64,
+                    notes: e["notes"].as_str().unwrap_or("").into(),
                     released: m["status"] != "NOT_YET_RELEASED",
                     airs: m["nextAiringEpisode"]["episode"].as_i64().zip(m["nextAiringEpisode"]["timeUntilAiring"].as_i64()),
                     progress: e["progress"].as_i64().unwrap_or(0),
@@ -144,4 +150,62 @@ pub fn pick(items: &[Entry], time: i64, anime: bool, manga: bool, adult: bool, s
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|x| x.1)
+}
+
+// Sends only what changed, so edits made elsewhere to other fields are kept
+pub fn update(old: &Entry, new: Entry, token: &str) -> Result<Entry, String> {
+    let mut vars = json!({ "id": new.id });
+    if new.status != old.status { vars["s"] = json!(new.status); }
+    if new.progress != old.progress { vars["p"] = json!(new.progress); }
+    if new.my_score != old.my_score { vars["r"] = json!(new.my_score); }
+    if new.notes != old.notes { vars["n"] = json!(new.notes); }
+    gql("mutation($id:Int,$s:MediaListStatus,$p:Int,$r:Int,$n:String){SaveMediaListEntry(mediaId:$id,status:$s,progress:$p,scoreRaw:$r,notes:$n){id}}", vars, token)?;
+    Ok(new)
+}
+
+pub fn add_planning(id: i64, token: &str) -> Result<i64, String> {
+    gql("mutation($id:Int){SaveMediaListEntry(mediaId:$id,status:PLANNING){id}}", json!({ "id": id }), token)?;
+    Ok(id)
+}
+
+pub struct Media {
+    pub id: i64,
+    pub title: String,
+    pub url: String,
+    pub cover: String,
+    pub info: String,
+}
+
+fn season() -> (&'static str, i64) {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86400);
+    let z = days + 719468;
+    let (era, doe) = (z / 146097, z % 146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mp = (5 * (doe - (365 * yoe + yoe / 4 - yoe / 100)) + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (["WINTER", "SPRING", "SUMMER", "FALL"][(month as usize - 1) / 3], year)
+}
+
+// Empty search means trending; seasonal lists this season's anime by popularity
+pub fn browse(search: &str, anime: bool, seasonal: bool) -> Result<Vec<Media>, String> {
+    let mut vars = json!({ "type": if anime || seasonal { "ANIME" } else { "MANGA" }, "sort": ["TRENDING_DESC"] });
+    if seasonal {
+        let (name, year) = season();
+        vars["season"] = json!(name);
+        vars["year"] = json!(year);
+        vars["sort"] = json!(["POPULARITY_DESC"]);
+    } else if !search.is_empty() {
+        vars["search"] = json!(search);
+        vars["sort"] = json!(["SEARCH_MATCH"]);
+    }
+    let res = gql("query($type:MediaType,$sort:[MediaSort],$season:MediaSeason,$year:Int,$search:String){Page(perPage:30){media(type:$type,sort:$sort,season:$season,seasonYear:$year,search:$search,isAdult:false){id siteUrl averageScore format title{romaji english} coverImage{medium}}}}", vars, "")?;
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    Ok(res["data"]["Page"]["media"].as_array().into_iter().flatten().map(|m| Media {
+        id: m["id"].as_i64().unwrap_or(0),
+        title: text(if m["title"]["english"].is_string() { &m["title"]["english"] } else { &m["title"]["romaji"] }),
+        url: text(&m["siteUrl"]),
+        cover: text(&m["coverImage"]["medium"]),
+        info: format!("{} · {}%", text(&m["format"]), m["averageScore"].as_i64().map_or("?".into(), |n| n.to_string())),
+    }).collect())
 }

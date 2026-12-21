@@ -7,16 +7,23 @@ use std::{fs, path::PathBuf, sync::mpsc, thread};
 enum Msg {
     Loaded(String, Result<(String, Vec<anilist::Entry>), String>),
     Saved(Result<anilist::Entry, String>),
+    Found(Result<Vec<anilist::Media>, String>),
+    Added(Result<i64, String>),
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
-enum Tab { #[default] Pick, Anime, Manga, Schedule, Profile }
+enum Tab { #[default] Pick, Anime, Manga, Discover, Schedule, Profile }
 
 #[derive(Default)]
 struct App {
     tab: Tab,
     filter: String,
     search: String,
+    editor: Option<(anilist::Entry, anilist::Entry)>,
+    query: String,
+    manga_search: bool,
+    found: Vec<anilist::Media>,
+    added: Vec<i64>,
     token: String,
     paste: String,
     user: String,
@@ -96,7 +103,15 @@ impl App {
                     *old = entry;
                 }
             }
-            Msg::Loaded(_, Err(e)) | Msg::Saved(Err(e)) => self.message = e,
+            Msg::Found(Ok(list)) => {
+                self.message = format!("{} results.", list.len());
+                self.found = list;
+            }
+            Msg::Added(Ok(id)) => {
+                self.added.push(id);
+                self.message = "Added to Planning. Press F5 to refresh your lists.".into();
+            }
+            Msg::Loaded(_, Err(e)) | Msg::Saved(Err(e)) | Msg::Found(Err(e)) | Msg::Added(Err(e)) => self.message = e,
         }
     }
 
@@ -139,7 +154,7 @@ impl App {
             ui.label("Load your list in Profile first.");
         }
         if let Some(p) = &self.current {
-            card(ui, |ui| {
+            row(ui, &p.entry.cover, |ui| {
                 ui.heading(&p.entry.title);
                 ui.label(&p.action);
                 ui.hyperlink_to("Open on AniList", &p.entry.url);
@@ -170,9 +185,9 @@ impl App {
         });
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search your list").desired_width(f32::INFINITY));
         let search = self.search.to_lowercase();
-        let mut done = None;
+        let (mut done, mut edit) = (None, None);
         for e in self.items.iter().filter(|e| e.anime == anime && e.status == self.filter && e.title.to_lowercase().contains(&search)) {
-            card(ui, |ui| {
+            row(ui, &e.cover, |ui| {
                 ui.hyperlink_to(egui::RichText::new(&e.title).strong(), &e.url);
                 ui.horizontal(|ui| {
                     let total = e.total.map_or("?".to_string(), |t| t.to_string());
@@ -180,10 +195,83 @@ impl App {
                     if ui.add_enabled(can_save && e.can_add(), egui::Button::new("+1")).clicked() {
                         done = Some(e.clone());
                     }
+                    if ui.add_enabled(can_save, egui::Button::new("Edit")).clicked() {
+                        edit = Some((e.clone(), e.clone()));
+                    }
                 });
             });
         }
+        if edit.is_some() {
+            self.editor = edit;
+        }
         done
+    }
+
+    fn discover_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let idle = self.busy.is_none();
+        let mut request = None;
+        ui.horizontal_wrapped(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search AniList"));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.checkbox(&mut self.manga_search, "Manga");
+            if (ui.add_enabled(idle, egui::Button::new("Search")).clicked() || enter) && idle {
+                request = Some((self.query.trim().to_string(), false));
+            }
+            if ui.add_enabled(idle, egui::Button::new("Trending")).clicked() {
+                request = Some((String::new(), false));
+            }
+            if ui.add_enabled(idle, egui::Button::new("This season")).clicked() {
+                request = Some((String::new(), true));
+            }
+        });
+        let mut add = None;
+        for m in &self.found {
+            let listed = self.added.contains(&m.id) || self.items.iter().any(|e| e.id == m.id);
+            row(ui, &m.cover, |ui| {
+                ui.hyperlink_to(egui::RichText::new(&m.title).strong(), &m.url);
+                ui.colored_label(MUTED, &m.info);
+                if listed {
+                    ui.label("On your list");
+                } else if ui.add_enabled(idle && !self.token.is_empty(), egui::Button::new("Add to Planning")).clicked() {
+                    add = Some(m.id);
+                }
+            });
+        }
+        if let Some((search, seasonal)) = request {
+            let anime = !self.manga_search;
+            self.message = "Searching…".into();
+            self.run(ctx, move || Msg::Found(anilist::browse(&search, anime, seasonal)));
+        }
+        if let Some(id) = add {
+            let token = self.token.clone();
+            self.run(ctx, move || Msg::Added(anilist::add_planning(id, &token)));
+        }
+    }
+
+    fn edit_window(&mut self, ctx: &egui::Context) {
+        let Some((old, mut new)) = self.editor.take() else { return };
+        let (mut open, mut submit) = (true, false);
+        let idle = self.busy.is_none();
+        egui::Window::new("Edit entry").open(&mut open).collapsible(false).show(ctx, |ui| {
+            ui.strong(&new.title);
+            egui::ComboBox::from_label("Status").selected_text(new.status.clone()).show_ui(ui, |ui| {
+                for s in ["CURRENT", "PLANNING", "REPEATING", "COMPLETED", "PAUSED", "DROPPED"] {
+                    ui.selectable_value(&mut new.status, s.to_string(), s);
+                }
+            });
+            let max = new.total.unwrap_or(100_000);
+            ui.add(egui::DragValue::new(&mut new.progress).range(0..=max).prefix("Progress: "));
+            ui.add(egui::DragValue::new(&mut new.my_score).range(0..=100).prefix("Score: ").suffix(" / 100"));
+            ui.add(egui::TextEdit::multiline(&mut new.notes).hint_text("Notes"));
+            submit = ui.add_enabled(idle, egui::Button::new("Save")).clicked();
+        });
+        if submit {
+            let token = self.token.clone();
+            self.message = "Saving…".into();
+            self.run(ctx, move || Msg::Saved(anilist::update(&old, new, &token)));
+        } else if open {
+            self.editor = Some((old, new));
+        }
     }
 
     fn schedule_tab(&self, ui: &mut egui::Ui) {
@@ -193,7 +281,7 @@ impl App {
             ui.label("Nothing on your list is due to air.");
         }
         for ((episode, s), e) in soon {
-            card(ui, |ui| {
+            row(ui, &e.cover, |ui| {
                 ui.hyperlink_to(egui::RichText::new(&e.title).strong(), &e.url);
                 ui.colored_label(MUTED, format!("Episode {episode} · in {}d {}h {}m", s / 86400, s % 86400 / 3600, s % 3600 / 60));
             });
@@ -245,6 +333,19 @@ impl App {
     }
 }
 
+// Covers load only when scrolled into view
+fn row(ui: &mut egui::Ui, url: &str, add: impl FnOnce(&mut egui::Ui)) {
+    card(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 80.0), egui::Sense::hover());
+            if ui.is_rect_visible(rect) && !url.is_empty() {
+                egui::Image::new(url.to_string()).rounding(8.0).paint_at(ui, rect);
+            }
+            ui.vertical(add);
+        });
+    });
+}
+
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none().fill(CARD).stroke(egui::Stroke::new(1.0, LINE)).rounding(14.0).inner_margin(14.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -284,12 +385,22 @@ fn theme(ctx: &egui::Context) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
+        // Windows shortcuts: Ctrl+1 to Ctrl+6 switch tabs, F5 refreshes
+        use egui::Key::{F5, Num1, Num2, Num3, Num4, Num5, Num6};
+        for (key, tab) in [(Num1, Tab::Pick), (Num2, Tab::Anime), (Num3, Tab::Manga), (Num4, Tab::Discover), (Num5, Tab::Schedule), (Num6, Tab::Profile)] {
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(key)) {
+                self.tab = tab;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(F5)) && self.busy.is_none() && !self.user.is_empty() {
+            self.load(ctx, self.token.clone());
+        }
         // The phone's bottom tabs become a sidebar on Windows
         egui::SidePanel::left("nav").exact_width(120.0).resizable(false).show(ctx, |ui| {
             ui.add_space(8.0);
             ui.heading("What Next?");
             ui.add_space(8.0);
-            for (tab, name) in [(Tab::Pick, "Pick"), (Tab::Anime, "Anime"), (Tab::Manga, "Manga"), (Tab::Schedule, "Schedule"), (Tab::Profile, "Profile")] {
+            for (tab, name) in [(Tab::Pick, "Pick"), (Tab::Anime, "Anime"), (Tab::Manga, "Manga"), (Tab::Discover, "Discover"), (Tab::Schedule, "Schedule"), (Tab::Profile, "Profile")] {
                 if ui.add_sized([ui.available_width(), 34.0], egui::SelectableLabel::new(self.tab == tab, name)).clicked() {
                     self.tab = tab;
                 }
@@ -302,6 +413,7 @@ impl eframe::App for App {
                     Tab::Pick => self.pick_tab(ui),
                     Tab::Anime => self.list_tab(ui, true),
                     Tab::Manga => self.list_tab(ui, false),
+                    Tab::Discover => { self.discover_tab(ui, ctx); None }
                     Tab::Schedule => { self.schedule_tab(ui); None }
                     Tab::Profile => { self.profile_tab(ui, ctx); None }
                 };
@@ -310,6 +422,7 @@ impl eframe::App for App {
                 }
             });
         });
+        self.edit_window(ctx);
     }
 }
 
@@ -321,6 +434,7 @@ fn main() -> eframe::Result {
     eframe::run_native("What Next?", options, Box::new(|cc| {
         cc.egui_ctx.set_zoom_factor(1.2);
         theme(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut app = App { time: 45, anime: true, manga: true, ..Default::default() };
         app.filter = "CURRENT".into();
         app.user = fs::read_to_string(user_file()).unwrap_or_default();
