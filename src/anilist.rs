@@ -7,7 +7,8 @@ pub struct Entry {
     pub title: String,
     pub url: String,
     status: String,
-    progress: i64,
+    pub progress: i64,
+    total: Option<i64>,
     unit: i64,
     available: i64,
     score: i64,
@@ -16,19 +17,33 @@ pub struct Entry {
 
 const FIELDS: &str = "lists{entries{status progress media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl nextAiringEpisode{episode}}}}";
 
-pub fn load(user: &str) -> Result<Vec<Entry>, String> {
-    let part = |alias: &str, kind: &str| format!("{alias}:MediaListCollection(userName:$u,type:{kind},status_in:[CURRENT,REPEATING,PLANNING]){{{FIELDS}}}");
-    let query = format!("query($u:String){{{} {}}}", part("a", "ANIME"), part("m", "MANGA"));
-    let res: Value = ureq::post("https://graphql.anilist.co")
-        .timeout(std::time::Duration::from_secs(25))
-        .send_json(json!({ "query": query, "variables": { "u": user } }))
+pub const LOGIN_URL: &str = "https://anilist.co/api/v2/oauth/authorize?client_id=60964&response_type=token";
+
+fn gql(query: &str, vars: Value, token: &str) -> Result<Value, String> {
+    let mut req = ureq::post("https://graphql.anilist.co").timeout(std::time::Duration::from_secs(25));
+    if !token.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {token}"));
+    }
+    req.send_json(json!({ "query": query, "variables": vars }))
         .map_err(|e| match e {
-            ureq::Error::Status(404, _) => "User not found, or the list is private.".to_string(),
+            ureq::Error::Status(400 | 401, _) if !token.is_empty() => "AniList refused the request. Log out and log in again.".to_string(),
+            ureq::Error::Status(404, _) => "Not found, or the list is private.".to_string(),
             ureq::Error::Status(429, _) => "AniList is busy. Try again in a minute.".to_string(),
             e => e.to_string(),
         })?
         .into_json()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+pub fn load(user: &str, token: &str) -> Result<(String, Vec<Entry>), String> {
+    let name = if token.is_empty() {
+        user.to_string()
+    } else {
+        gql("{Viewer{name}}", json!({}), token)?["data"]["Viewer"]["name"].as_str().ok_or("Login failed.")?.to_string()
+    };
+    let part = |alias: &str, kind: &str| format!("{alias}:MediaListCollection(userName:$u,type:{kind},status_in:[CURRENT,REPEATING,PLANNING]){{{FIELDS}}}");
+    let query = format!("query($u:String){{{} {}}}", part("a", "ANIME"), part("m", "MANGA"));
+    let res = gql(&query, json!({ "u": name }), token)?;
 
     let mut out: Vec<Entry> = Vec::new();
     for key in ["a", "m"] {
@@ -49,6 +64,7 @@ pub fn load(user: &str) -> Result<Vec<Entry>, String> {
                     title: m["title"]["english"].as_str().or(m["title"]["romaji"].as_str()).unwrap_or("?").into(),
                     url: m["siteUrl"].as_str().unwrap_or("").into(),
                     status: e["status"].as_str().unwrap_or("").into(),
+                    total,
                     progress: e["progress"].as_i64().unwrap_or(0),
                     unit: if anime { m["duration"].as_i64().unwrap_or(24).max(1) } else { 6 },
                     available: aired.or(total).unwrap_or(i64::MAX),
@@ -58,7 +74,33 @@ pub fn load(user: &str) -> Result<Vec<Entry>, String> {
             }
         }
     }
-    Ok(out)
+    Ok((name, out))
+}
+
+// Marks the next episode or chapter. Reads AniList first so progress made elsewhere is never lowered.
+pub fn add_one(entry: &Entry, token: &str) -> Result<Entry, String> {
+    let now = gql("query($id:Int){Media(id:$id){mediaListEntry{progress status}}}", json!({ "id": entry.id }), token)?;
+    let server = &now["data"]["Media"]["mediaListEntry"];
+    let mut next = entry.clone();
+    next.progress += 1;
+    if let Some(status) = server["status"].as_str() {
+        next.status = status.into();
+    }
+    if let Some(p) = server["progress"].as_i64().filter(|p| *p >= next.progress) {
+        next.progress = p;
+        return Ok(next);
+    }
+    if next.total == Some(next.progress) {
+        next.status = "COMPLETED".into();
+    } else if next.status == "PLANNING" {
+        next.status = "CURRENT".into();
+    }
+    gql(
+        "mutation($id:Int,$p:Int,$s:MediaListStatus){SaveMediaListEntry(mediaId:$id,progress:$p,status:$s){id}}",
+        json!({ "id": next.id, "p": next.progress, "s": next.status }),
+        token,
+    )?;
+    Ok(next)
 }
 
 pub struct Pick {
