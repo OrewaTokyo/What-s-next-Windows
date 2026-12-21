@@ -31,7 +31,14 @@ jobs:
         with:
           ref: ${{ github.ref_name }}
       - run: cargo build --release
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          & $iscc.FullName installer\setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: WhatNext-windows
-          path: target/release/whatnext.exe
+          name: WhatNext-Setup
+          path: dist/WhatNext-Setup.exe
