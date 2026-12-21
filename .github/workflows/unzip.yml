@@ -6,8 +6,8 @@ on:
 permissions:
   contents: write
 jobs:
-  build:
-    runs-on: windows-latest
+  unpack:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Unpack site.zip
@@ -23,6 +23,13 @@ jobs:
           git config user.email "github-actions@users.noreply.github.com"
           git add -A
           git diff --cached --quiet || { git commit -m "Unpack site.zip"; git push; }
+  build:
+    needs: unpack
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
