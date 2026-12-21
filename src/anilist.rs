@@ -6,16 +6,18 @@ pub struct Entry {
     pub anime: bool,
     pub title: String,
     pub url: String,
-    status: String,
+    pub status: String,
+    released: bool,
+    pub airs: Option<(i64, i64)>,
     pub progress: i64,
-    total: Option<i64>,
+    pub total: Option<i64>,
     unit: i64,
     available: i64,
     score: i64,
     adult: bool,
 }
 
-const FIELDS: &str = "lists{entries{status progress media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl nextAiringEpisode{episode}}}}";
+const FIELDS: &str = "lists{entries{status progress media{id type title{romaji english} duration episodes chapters averageScore isAdult status siteUrl nextAiringEpisode{episode timeUntilAiring}}}}";
 
 pub const LOGIN_URL: &str = "https://anilist.co/api/v2/oauth/authorize?client_id=60964&response_type=token";
 
@@ -41,7 +43,7 @@ pub fn load(user: &str, token: &str) -> Result<(String, Vec<Entry>), String> {
     } else {
         gql("{Viewer{name}}", json!({}), token)?["data"]["Viewer"]["name"].as_str().ok_or("Login failed.")?.to_string()
     };
-    let part = |alias: &str, kind: &str| format!("{alias}:MediaListCollection(userName:$u,type:{kind},status_in:[CURRENT,REPEATING,PLANNING]){{{FIELDS}}}");
+    let part = |alias: &str, kind: &str| format!("{alias}:MediaListCollection(userName:$u,type:{kind}){{{FIELDS}}}");
     let query = format!("query($u:String){{{} {}}}", part("a", "ANIME"), part("m", "MANGA"));
     let res = gql(&query, json!({ "u": name }), token)?;
 
@@ -52,7 +54,7 @@ pub fn load(user: &str, token: &str) -> Result<(String, Vec<Entry>), String> {
                 let m = &e["media"];
                 let id = m["id"].as_i64().unwrap_or(0);
                 // custom lists repeat entries; unreleased titles never count
-                if m["status"] == "NOT_YET_RELEASED" || out.iter().any(|x| x.id == id) {
+                if out.iter().any(|x| x.id == id) {
                     continue;
                 }
                 let anime = m["type"] == "ANIME";
@@ -65,6 +67,8 @@ pub fn load(user: &str, token: &str) -> Result<(String, Vec<Entry>), String> {
                     url: m["siteUrl"].as_str().unwrap_or("").into(),
                     status: e["status"].as_str().unwrap_or("").into(),
                     total,
+                    released: m["status"] != "NOT_YET_RELEASED",
+                    airs: m["nextAiringEpisode"]["episode"].as_i64().zip(m["nextAiringEpisode"]["timeUntilAiring"].as_i64()),
                     progress: e["progress"].as_i64().unwrap_or(0),
                     unit: if anime { m["duration"].as_i64().unwrap_or(24).max(1) } else { 6 },
                     available: aired.or(total).unwrap_or(i64::MAX),
@@ -92,7 +96,7 @@ pub fn add_one(entry: &Entry, token: &str) -> Result<Entry, String> {
     }
     if next.total == Some(next.progress) {
         next.status = "COMPLETED".into();
-    } else if next.status == "PLANNING" {
+    } else if matches!(next.status.as_str(), "PLANNING" | "PAUSED" | "DROPPED") {
         next.status = "CURRENT".into();
     }
     gql(
@@ -101,6 +105,15 @@ pub fn add_one(entry: &Entry, token: &str) -> Result<Entry, String> {
         token,
     )?;
     Ok(next)
+}
+
+impl Entry {
+    pub fn active(&self) -> bool {
+        matches!(self.status.as_str(), "CURRENT" | "REPEATING" | "PLANNING")
+    }
+    pub fn can_add(&self) -> bool {
+        self.released && self.progress < self.available
+    }
 }
 
 pub struct Pick {
@@ -112,6 +125,7 @@ pub struct Pick {
 pub fn pick(items: &[Entry], time: i64, anime: bool, manga: bool, adult: bool, skipped: &[i64]) -> Option<Pick> {
     items
         .iter()
+        .filter(|e| e.released && e.active())
         .filter(|e| if e.anime { anime } else { manga })
         .filter(|e| (adult || !e.adult) && !skipped.contains(&e.id))
         .filter_map(|e| {

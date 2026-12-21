@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 mod anilist;
 
-use eframe::egui;
+use eframe::egui::{self, Color32};
 use std::{fs, path::PathBuf, sync::mpsc, thread};
 
 enum Msg {
@@ -9,8 +9,14 @@ enum Msg {
     Saved(Result<anilist::Entry, String>),
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Tab { #[default] Pick, Anime, Manga, Schedule, Profile }
+
 #[derive(Default)]
 struct App {
+    tab: Tab,
+    filter: String,
+    search: String,
     token: String,
     paste: String,
     user: String,
@@ -77,11 +83,14 @@ impl App {
                 self.token = token;
                 self.user = name;
                 self.items = items;
+                self.items.sort_by_key(|e| e.title.to_lowercase());
                 self.skipped.clear();
             }
             Msg::Saved(Ok(entry)) => {
                 let one = std::slice::from_ref(&entry);
-                self.current = anilist::pick(one, self.time, true, true, true, &[]);
+                if self.current.as_ref().is_some_and(|p| p.entry.id == entry.id) {
+                    self.current = anilist::pick(one, self.time, true, true, true, &[]);
+                }
                 self.message = format!("Saved: {} is at {}.", entry.title, entry.progress);
                 if let Some(old) = self.items.iter_mut().find(|e| e.id == entry.id) {
                     *old = entry;
@@ -101,36 +110,116 @@ impl App {
         self.message = if found.is_none() { "Nothing fits. Try more time or other filters.".into() } else { String::new() };
         self.current = found;
     }
-}
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.receive();
+    fn save(&mut self, ctx: &egui::Context, entry: anilist::Entry) {
+        let token = self.token.clone();
+        self.message = "Saving…".into();
+        self.run(ctx, move || Msg::Saved(anilist::add_one(&entry, &token)));
+    }
+
+    fn pick_tab(&mut self, ui: &mut egui::Ui) -> Option<anilist::Entry> {
+        let can_save = !self.token.is_empty() && self.busy.is_none();
+        let (mut another, mut done) = (false, None);
+        card(ui, |ui| {
+            ui.label("How much time do you have?");
+            ui.add(egui::Slider::new(&mut self.time, 10..=240).suffix(" min"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.anime, "Anime");
+                ui.checkbox(&mut self.manga, "Manga");
+                ui.checkbox(&mut self.adult, "18+");
+            });
+            let button = egui::Button::new(egui::RichText::new("Pick").strong().color(GOLD_INK))
+                .fill(GOLD)
+                .min_size(egui::vec2(ui.available_width(), 38.0));
+            if ui.add_enabled(!self.items.is_empty(), button).clicked() {
+                self.pick();
+            }
+        });
+        if self.items.is_empty() {
+            ui.label("Load your list in Profile first.");
+        }
+        if let Some(p) = &self.current {
+            card(ui, |ui| {
+                ui.heading(&p.entry.title);
+                ui.label(&p.action);
+                ui.hyperlink_to("Open on AniList", &p.entry.url);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(can_save, egui::Button::new("Mark next done")).clicked() {
+                        done = Some(p.entry.clone());
+                    }
+                    another = ui.button("Another one").clicked();
+                });
+            });
+        }
+        if another {
+            if let Some(p) = &self.current {
+                self.skipped.push(p.entry.id);
+            }
+            self.pick();
+        }
+        done
+    }
+
+    fn list_tab(&mut self, ui: &mut egui::Ui, anime: bool) -> Option<anilist::Entry> {
+        let can_save = !self.token.is_empty() && self.busy.is_none();
+        let doing = if anime { "Watching" } else { "Reading" };
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in [("CURRENT", doing), ("PLANNING", "Planning"), ("REPEATING", "Repeating"), ("COMPLETED", "Completed"), ("PAUSED", "Paused"), ("DROPPED", "Dropped")] {
+                ui.selectable_value(&mut self.filter, value.to_string(), label);
+            }
+        });
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search your list").desired_width(f32::INFINITY));
+        let search = self.search.to_lowercase();
+        let mut done = None;
+        for e in self.items.iter().filter(|e| e.anime == anime && e.status == self.filter && e.title.to_lowercase().contains(&search)) {
+            card(ui, |ui| {
+                ui.hyperlink_to(egui::RichText::new(&e.title).strong(), &e.url);
+                ui.horizontal(|ui| {
+                    let total = e.total.map_or("?".to_string(), |t| t.to_string());
+                    ui.colored_label(MUTED, format!("{} / {total}", e.progress));
+                    if ui.add_enabled(can_save && e.can_add(), egui::Button::new("+1")).clicked() {
+                        done = Some(e.clone());
+                    }
+                });
+            });
+        }
+        done
+    }
+
+    fn schedule_tab(&self, ui: &mut egui::Ui) {
+        let mut soon: Vec<_> = self.items.iter().filter(|e| e.active()).filter_map(|e| e.airs.map(|a| (a, e))).collect();
+        soon.sort_by_key(|((_, seconds), _)| *seconds);
+        if soon.is_empty() {
+            ui.label("Nothing on your list is due to air.");
+        }
+        for ((episode, s), e) in soon {
+            card(ui, |ui| {
+                ui.hyperlink_to(egui::RichText::new(&e.title).strong(), &e.url);
+                ui.colored_label(MUTED, format!("Episode {episode} · in {}d {}h {}m", s / 86400, s % 86400 / 3600, s % 3600 / 60));
+            });
+        }
+    }
+
+    fn profile_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let idle = self.busy.is_none();
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("What Next?");
+        card(ui, |ui| {
             if self.token.is_empty() {
-                ui.horizontal(|ui| {
-                    let field = ui.add(egui::TextEdit::singleline(&mut self.user).hint_text("AniList username"));
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let ready = idle && !self.user.trim().is_empty();
-                    if (ui.add_enabled(ready, egui::Button::new("Load")).clicked() || enter) && ready {
-                        self.load(ctx, String::new());
-                    }
-                });
-                ui.collapsing("Log in to save progress", |ui| {
-                    if ui.button("1. Open AniList login").clicked() {
-                        ctx.output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(anilist::LOGIN_URL)));
-                    }
-                    ui.add(egui::TextEdit::singleline(&mut self.paste).password(true).hint_text("2. Paste the token here"));
-                    let token: String = self.paste.split_whitespace().collect();
-                    if ui.add_enabled(idle && !token.is_empty(), egui::Button::new("3. Log in")).clicked() {
-                        self.load(ctx, token);
-                    }
-                });
+                ui.add(egui::TextEdit::singleline(&mut self.user).hint_text("AniList username"));
+                if ui.add_enabled(idle && !self.user.trim().is_empty(), egui::Button::new("Load public list")).clicked() {
+                    self.load(ctx, String::new());
+                }
+                ui.separator();
+                if ui.button("1. Open AniList login").clicked() {
+                    ctx.output_mut(|o| o.open_url = Some(egui::OpenUrl::new_tab(anilist::LOGIN_URL)));
+                }
+                ui.add(egui::TextEdit::singleline(&mut self.paste).password(true).hint_text("2. Paste the token here"));
+                let token: String = self.paste.split_whitespace().collect();
+                if ui.add_enabled(idle && !token.is_empty(), egui::Button::new("3. Log in")).clicked() {
+                    self.load(ctx, token);
+                }
             } else {
+                ui.heading(&self.user);
                 ui.horizontal(|ui| {
-                    ui.label(format!("Logged in as {}", self.user));
                     if ui.add_enabled(idle, egui::Button::new("Refresh")).clicked() {
                         self.load(ctx, self.token.clone());
                     }
@@ -143,59 +232,97 @@ impl eframe::App for App {
                     }
                 });
             }
-            ui.separator();
-            ui.label("How much time do you have?");
-            ui.add(egui::Slider::new(&mut self.time, 10..=240).suffix(" min"));
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.anime, "Anime");
-                ui.checkbox(&mut self.manga, "Manga");
-                ui.checkbox(&mut self.adult, "18+");
+        });
+        for (anime, name, unit) in [(true, "Anime", "episodes"), (false, "Manga", "chapters")] {
+            let mine = || self.items.iter().filter(move |e| e.anime == anime);
+            let completed = mine().filter(|e| e.status == "COMPLETED").count();
+            let progress: i64 = mine().map(|e| e.progress).sum();
+            card(ui, |ui| {
+                ui.strong(name);
+                ui.label(format!("{} titles · {completed} completed · {progress} {unit}", mine().count()));
             });
-            let size = egui::vec2(ui.available_width(), 36.0);
-            if ui.add_enabled(!self.items.is_empty(), egui::Button::new("Pick").min_size(size)).clicked() {
-                self.pick();
-            }
-            ui.add_space(12.0);
-            let mut another = false;
-            let mut done = None;
-            let logged_in = !self.token.is_empty();
-            if let Some(p) = &self.current {
-                ui.group(|ui| {
-                    ui.heading(&p.entry.title);
-                    ui.label(&p.action);
-                    ui.hyperlink_to("Open on AniList", &p.entry.url);
-                    let unit = if p.entry.anime { "episode" } else { "chapter" };
-                    let label = format!("Mark {unit} {} done", p.entry.progress + 1);
-                    if logged_in && ui.add_enabled(idle, egui::Button::new(label)).clicked() {
-                        done = Some(p.entry.clone());
-                    }
-                    another = ui.button("Another one").clicked();
-                });
-            }
-            if another {
-                if let Some(p) = &self.current {
-                    self.skipped.push(p.entry.id);
+        }
+    }
+}
+
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none().fill(CARD).stroke(egui::Stroke::new(1.0, LINE)).rounding(14.0).inner_margin(14.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+    ui.add_space(4.0);
+}
+
+// Colors from the Android app's default theme (css/base.css)
+const BG: Color32 = Color32::from_rgb(0x05, 0x0B, 0x1A);
+const CARD: Color32 = Color32::from_rgb(0x0E, 0x18, 0x30);
+const INK: Color32 = Color32::from_rgb(0xF5, 0xF1, 0xE6);
+const MUTED: Color32 = Color32::from_rgb(0x9F, 0xB0, 0xCC);
+const LINE: Color32 = Color32::from_rgb(0x1F, 0x2E, 0x50);
+const CHIP: Color32 = Color32::from_rgb(0x16, 0x23, 0x3F);
+const GOLD: Color32 = Color32::from_rgb(0xF5, 0xC5, 0x42);
+const GOLD_INK: Color32 = Color32::from_rgb(0x1B, 0x14, 0x00);
+
+fn theme(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG;
+    v.extreme_bg_color = CHIP;
+    v.hyperlink_color = GOLD;
+    v.selection.bg_fill = GOLD;
+    v.selection.stroke.color = GOLD_INK;
+    v.widgets.noninteractive.bg_stroke.color = LINE;
+    let w = &mut v.widgets;
+    for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active] {
+        state.fg_stroke.color = INK;
+        state.rounding = 10.0.into();
+    }
+    w.inactive.bg_fill = CHIP;
+    w.inactive.weak_bg_fill = CHIP;
+    ctx.set_visuals(v);
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.receive();
+        // The phone's bottom tabs become a sidebar on Windows
+        egui::SidePanel::left("nav").exact_width(120.0).resizable(false).show(ctx, |ui| {
+            ui.add_space(8.0);
+            ui.heading("What Next?");
+            ui.add_space(8.0);
+            for (tab, name) in [(Tab::Pick, "Pick"), (Tab::Anime, "Anime"), (Tab::Manga, "Manga"), (Tab::Schedule, "Schedule"), (Tab::Profile, "Profile")] {
+                if ui.add_sized([ui.available_width(), 34.0], egui::SelectableLabel::new(self.tab == tab, name)).clicked() {
+                    self.tab = tab;
                 }
-                self.pick();
             }
-            if let Some(entry) = done {
-                let token = self.token.clone();
-                self.message = "Saving…".into();
-                self.run(ctx, move || Msg::Saved(anilist::add_one(&entry, &token)));
-            }
-            ui.label(&self.message);
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| ui.label(&self.message));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.tab as u8).show(ui, |ui| {
+                let done = match self.tab {
+                    Tab::Pick => self.pick_tab(ui),
+                    Tab::Anime => self.list_tab(ui, true),
+                    Tab::Manga => self.list_tab(ui, false),
+                    Tab::Schedule => { self.schedule_tab(ui); None }
+                    Tab::Profile => { self.profile_tab(ui, ctx); None }
+                };
+                if let Some(entry) = done {
+                    self.save(ctx, entry);
+                }
+            });
         });
     }
 }
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([420.0, 560.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([860.0, 620.0]),
         ..Default::default()
     };
     eframe::run_native("What Next?", options, Box::new(|cc| {
         cc.egui_ctx.set_zoom_factor(1.2);
+        theme(&cc.egui_ctx);
         let mut app = App { time: 45, anime: true, manga: true, ..Default::default() };
+        app.filter = "CURRENT".into();
         app.user = fs::read_to_string(user_file()).unwrap_or_default();
         let saved = vault().and_then(|v| v.get_secret()).ok().and_then(|b| String::from_utf8(b).ok());
         if let Some(token) = saved {
@@ -203,6 +330,9 @@ fn main() -> eframe::Result {
             app.load(&cc.egui_ctx, token);
         } else if !app.user.is_empty() {
             app.load(&cc.egui_ctx, String::new());
+        }
+        if app.user.is_empty() && app.token.is_empty() {
+            app.tab = Tab::Profile;
         }
         Ok(Box::new(app))
     }))
